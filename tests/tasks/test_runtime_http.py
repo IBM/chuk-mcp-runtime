@@ -277,6 +277,42 @@ async def test_capabilities_routing_and_update_noop(rpc_factory):
         assert (await rpc.terminal(task_id))["status"] == "completed"
 
 
+@pytest.mark.parametrize("task_ids", [["unknown-task"], []])
+async def test_task_notifications_require_declared_tasks_capability(rpc_factory, task_ids):
+    async with rpc_factory() as rpc:
+        reply = await rpc.call(
+            "subscriptions/listen", {"notifications": {"taskIds": task_ids}}, capable=False
+        )
+        assert reply["error"]["code"] == -32021
+        assert reply["error"]["data"]["requiredCapabilities"] == {
+            "extensions": {TASKS_EXTENSION: {}}
+        }
+
+
+@pytest.mark.parametrize(
+    "enabled,capability,notifications",
+    [
+        (True, True, {"taskIds": ["unknown-task"]}),
+        (True, False, {}),
+        (True, False, {"toolsListChanged": True}),
+        (False, False, {"taskIds": ["unknown-task"]}),
+    ],
+)
+async def test_unsupported_subscriptions_remain_unadvertised(
+    rpc_factory, enabled, capability, notifications
+):
+    async with rpc_factory(enabled=enabled) as rpc:
+        reply = await rpc.call(
+            "subscriptions/listen", {"notifications": notifications}, capable=capability
+        )
+        assert reply["error"]["code"] == -32601
+        discover = await rpc.call("server/discover")
+        capabilities = discover["result"]["capabilities"]
+        assert capabilities["tools"]["listChanged"] is False
+        assert capabilities["resources"]["listChanged"] is False
+        assert capabilities["resources"]["subscribe"] is False
+
+
 @pytest.mark.parametrize("include_responses", [False, True])
 async def test_update_requires_explicit_input_responses(rpc_factory, include_responses):
     async with rpc_factory() as rpc:
