@@ -21,6 +21,7 @@ import inspect
 import json
 import os
 import re
+import secrets
 import sys
 import time
 from http.cookies import SimpleCookie
@@ -41,7 +42,6 @@ from chuk_artifacts import ArtifactNotFoundError, ArtifactStore
 from mcp.server import Server
 from mcp.server.sse import SseServerTransport
 from mcp.server.stdio import stdio_server
-from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
     INTERNAL_ERROR,
@@ -49,9 +49,8 @@ from mcp.types import (
     BlobResourceContents,
     CallToolRequestParams,
     CallToolResult,
-    EmbeddedResource,
-    ImageContent,
     ListResourcesResult,
+    ListResourceTemplatesResult,
     ListToolsResult,
     PaginatedRequestParams,
     ReadResourceRequestParams,
@@ -78,9 +77,11 @@ from chuk_mcp_runtime.common.mcp_resource_decorator import (
 )
 from chuk_mcp_runtime.common.mcp_tool_decorator import (
     TOOLS_REGISTRY,
+    ensure_tool_initialized,
     initialize_tool_registry,
 )
 from chuk_mcp_runtime.common.tool_naming import resolve_tool_name, update_naming_maps
+from chuk_mcp_runtime.common.tool_results import collect_result, normalize_result
 from chuk_mcp_runtime.common.verify_credentials import validate_token
 from chuk_mcp_runtime.server.event_store import InMemoryEventStore
 from chuk_mcp_runtime.server.logging_config import get_logger
@@ -89,6 +90,7 @@ from chuk_mcp_runtime.server.request_context import (
     set_request_context,
     set_request_headers,
 )
+from chuk_mcp_runtime.server.streamable_http import StreamableHTTPSessionManager
 from chuk_mcp_runtime.session.native_session_management import (
     MCPSessionManager,
     SessionContext,
@@ -98,6 +100,17 @@ from chuk_mcp_runtime.session.native_session_management import (
     set_user_context,
     with_session_auto_inject,
 )
+from chuk_mcp_runtime.tasks.context import (
+    ContextSnapshot,
+    DetachedSession,
+    background_context,
+    reset_verified_claims,
+    set_verified_claims,
+)
+from chuk_mcp_runtime.tasks.errors import TaskError, TaskExecutionError
+from chuk_mcp_runtime.tasks.protocol import capable, protocol_error, register_tasks
+from chuk_mcp_runtime.tasks.service import TaskService
+from chuk_mcp_runtime.tasks.store import RedisTaskStore
 from chuk_mcp_runtime.types import RuntimeConfig, ServerType, StorageProvider
 
 # ------------------------------------------------------------------------------
@@ -184,9 +197,11 @@ def _with_request_identity(app: ASGIApp) -> ASGIApp:
         set_request_headers(scope.get("headers_dict", {}))
         user_id = _extract_user_id(scope.get("user", {}))
         user_token = set_user_context(user_id) if user_id else None
+        claims_token = set_verified_claims(scope.get("user"))
         try:
             await app(scope, receive, send)
         finally:
+            reset_verified_claims(claims_token)
             if user_token is not None:
                 reset_user_context(user_token)
 
@@ -316,6 +331,7 @@ class MCPServer:
 
         # Artifact store
         self.artifact_store: Optional[ArtifactStore] = None
+        self.task_service: TaskService | None = None
 
         # Tool timeout configuration
         self.tool_timeout = self._get_tool_timeout()
@@ -409,6 +425,7 @@ class MCPServer:
         * Async-generator tools → streamed, still respecting timeout
         """
         timeout = getattr(func, "_tool_timeout", None) or self.tool_timeout
+        background = background_context()
 
         # ── async-generator branch ───────────────────────────────────────────
         if isasyncgenfunction(func):
@@ -418,6 +435,8 @@ class MCPServer:
             async def _wrapper():
                 nonlocal start
                 try:
+                    if background:
+                        background.check_active()
                     async for chunk in agen:
                         yield chunk
                         if (time.time() - start) >= timeout:
@@ -428,9 +447,16 @@ class MCPServer:
             return _wrapper()  # caller will iterate
 
         # ── classic coroutine branch ─────────────────────────────────────────
+        async def checked_call():
+            # wait_for schedules a separate task: validate there, after session
+            # setup and scheduler delay, before the user's coroutine can run.
+            if background:
+                background.check_active()
+            return await func(**arguments)
+
         try:
             self.logger.debug("Executing tool '%s' (timeout %.1fs)", tool_name, timeout)
-            return await asyncio.wait_for(func(**arguments), timeout=timeout)
+            return await asyncio.wait_for(checked_call(), timeout=timeout)
         except asyncio.TimeoutError:
             raise ValueError(f"Tool '{tool_name}' timed out after {timeout:.1f}s")
 
@@ -442,8 +468,32 @@ class MCPServer:
             self.tools_registry = await self._import_tools_registry()
 
         await initialize_tool_registry()
+        # Applications may pass a shallow copy containing the old lazy wrappers.
+        for name, func in list(self.tools_registry.items()):
+            registered = getattr(func, "_init_name", None)
+            if registered in TOOLS_REGISTRY and not hasattr(func, "_mcp_tool"):
+                self.tools_registry[name] = await ensure_tool_initialized(registered)
         await initialize_resource_registry()
         update_naming_maps()
+        if self.config.tasks.enabled:
+            tasks_cfg = self.config.tasks
+            url = (
+                tasks_cfg.redis_url.get_secret_value()
+                if tasks_cfg.redis_url
+                else os.getenv("CHUK_MCP_TASKS_REDIS_URL")
+            )
+            if not url:
+                raise ValueError("Tasks require redis_url or CHUK_MCP_TASKS_REDIS_URL")
+            self.task_service = TaskService(
+                RedisTaskStore(
+                    tasks_cfg,
+                    url,
+                    tasks_cfg.namespace or self.server_name,
+                    secrets.token_urlsafe(32),
+                ),
+                tasks_cfg,
+                self.session_manager,
+            )
 
         # ----------------------------- list_tools ----------------------------- #
         async def list_tools() -> List[Tool]:
@@ -482,181 +532,93 @@ class MCPServer:
                 return []
 
         # ----------------------------- call_tool ----------------------------- #
+        def resolve_registered(name: str) -> str:
+            resolved = name if name in self.tools_registry else resolve_tool_name(name)
+            if resolved not in self.tools_registry:
+                matches = [
+                    k
+                    for k in self.tools_registry
+                    if k.endswith(f"_{name}") or k.endswith(f".{name}")
+                ]
+                if len(matches) == 1:
+                    resolved = matches[0]
+            return resolved
+
         async def call_tool(
             name: str, arguments: dict[str, Any], mcp_ctx: Any = None
-        ) -> List[Union[TextContent, ImageContent, EmbeddedResource]]:
-            """Execute a tool with native session management."""
+        ) -> CallToolResult:
+            """Common invocation and normalization for inline and detached work."""
+            background = background_context()
             try:
-                # Fix concatenated JSON in arguments
-                original_args = arguments
-                if arguments:
-                    if isinstance(arguments, (str, dict)):
-                        arguments = parse_tool_arguments(arguments)
-
-                        if arguments != original_args:
-                            self.logger.debug(
-                                "Fixed concatenated JSON arguments for '%s': %s -> %s",
-                                name,
-                                original_args,
-                                arguments,
-                            )
-
-                self.logger.debug("call_tool called with name='%s', arguments=%s", name, arguments)
-
-                # Tool name resolution
-                resolved = name if name in self.tools_registry else resolve_tool_name(name)
-                if resolved not in self.tools_registry:
-                    matches = [
-                        k
-                        for k in self.tools_registry
-                        if k.endswith(f"_{name}") or k.endswith(f".{name}")
-                    ]
-                    if len(matches) == 1:
-                        resolved = matches[0]
-
+                arguments = parse_tool_arguments(arguments)
+                resolved = resolve_registered(name)
                 if resolved not in self.tools_registry:
                     raise ValueError(f"Tool not found: {name}")
-
                 func = self.tools_registry[resolved]
-                self.logger.debug("Resolved tool '%s' to function: %s", name, func)
-
-                # MCP request context (passed in by the handler) for progress notifications
-                progress_token = None
-                mcp_session = None
-
-                if mcp_ctx:
-                    # Extract progress token from request metadata (a dict in mcp 2)
-                    if hasattr(mcp_ctx, "meta") and mcp_ctx.meta:
-                        progress_token = mcp_ctx.meta.get("progress_token")
-                    # Get the MCP session
-                    mcp_session = getattr(mcp_ctx, "session", None)
-
-                # Set request context for tools to access via send_progress()
-                set_request_context(
-                    MCPRequestContext(
-                        session=mcp_session,
-                        progress_token=progress_token,
-                        meta=getattr(mcp_ctx, "meta", None) if mcp_ctx else None,
+                mcp_session = getattr(mcp_ctx, "session", None)
+                meta: Any = getattr(mcp_ctx, "meta", None)
+                if hasattr(meta, "model_dump"):
+                    meta = meta.model_dump(by_alias=True, exclude_none=True)
+                progress_token = meta.get("progress_token") if isinstance(meta, dict) else None
+                effective_session_id: str | None
+                if background:
+                    effective_session_id = background.snapshot.session_id
+                    set_request_context(
+                        MCPRequestContext(
+                            session=DetachedSession(), task_progress=background.progress
+                        )
                     )
-                )
-
-                # Native session injection
-                arguments = await self._inject_session_context(resolved, arguments, func)
-
-                # Execute within session context
-                # Use MCP session if available, otherwise use session_id from arguments
-                effective_session_id = (
-                    mcp_session.session_id
-                    if mcp_session and hasattr(mcp_session, "session_id")
-                    else arguments.get("session_id")
-                )
+                else:
+                    set_request_context(
+                        MCPRequestContext(
+                            session=mcp_session, progress_token=progress_token, meta=meta
+                        )
+                    )
+                    arguments = await self._inject_session_context(resolved, arguments, func)
+                    effective_session_id = (
+                        mcp_session.session_id
+                        if mcp_session and hasattr(mcp_session, "session_id")
+                        else arguments.get("session_id")
+                    )
                 async with SessionContext(
                     self.session_manager,
                     session_id=effective_session_id,
                     user_id=get_user_or_none(),
-                    auto_create=True,
+                    auto_create=background is None,
                 ) as session_id:
-                    self.logger.info(
-                        f"[SESSION] Executing tool '{resolved}' in session {session_id}"
-                    )
-                    self.logger.debug(
-                        "Executing tool '%s' in session %s (progress_token=%s)",
-                        resolved,
-                        session_id,
-                        progress_token,
-                    )
                     result = await self._execute_tool_with_timeout(func, resolved, arguments)
-                    # Clear request context after execution
-                    set_request_context(None)
-                    self.logger.debug("Tool execution completed, result type: %s", type(result))
-
-                    # Handle streaming results
                     if isasyncgen(result):
-                        self.logger.debug(
-                            "Tool returned async generator, collecting chunks for '%s'",
-                            resolved,
-                        )
-
-                        collected_chunks = []
-                        chunk_count = 0
-
                         try:
-                            async for part in result:
-                                chunk_count += 1
-                                self.logger.debug(
-                                    "Collecting streaming chunk %d for '%s'",
-                                    chunk_count,
-                                    resolved,
-                                )
-
-                                if isinstance(part, (TextContent, ImageContent, EmbeddedResource)):
-                                    collected_chunks.append(part)
-                                elif isinstance(part, str):
-                                    collected_chunks.append(TextContent(type="text", text=part))
-                                elif isinstance(part, dict) and "delta" in part:
-                                    collected_chunks.append(
-                                        TextContent(type="text", text=part["delta"])
-                                    )
-                                else:
-                                    collected_chunks.append(
-                                        TextContent(
-                                            type="text",
-                                            text=json.dumps(part, ensure_ascii=False),
-                                        )
-                                    )
-
-                            return (
-                                collected_chunks
-                                if collected_chunks
-                                else [
-                                    TextContent(
-                                        type="text",
-                                        text="No output from streaming tool",
-                                    )
-                                ]
+                            return await collect_result(
+                                result, background.config if background else None
                             )
-
-                        except Exception as e:
-                            self.logger.error(
-                                "Error collecting streaming chunks for '%s': %s",
-                                resolved,
-                                e,
-                            )
-                            return [TextContent(type="text", text=f"Streaming error: {str(e)}")]
-
-                    # Handle regular results
-                    self.logger.debug("Tool returned non-streaming result for '%s'", resolved)
-
-                    # Format artifact tool results
+                        except TaskExecutionError:
+                            raise
+                        except Exception as exc:
+                            return normalize_result(f"Streaming error: {str(exc)}")
+                    if isinstance(result, CallToolResult):
+                        return result
                     if _ARTIFACT_RX.search(resolved):
                         if isinstance(result, dict) and not (
                             "content" in result and "isError" in result
                         ):
-                            result = {
-                                "session_id": session_id,
-                                "content": result,
-                                "isError": False,
-                            }
+                            result = {"session_id": session_id, "content": result, "isError": False}
                         elif isinstance(result, str):
-                            result = {
-                                "session_id": session_id,
-                                "content": result,
-                                "isError": False,
-                            }
-
-                    # Format response
-                    if isinstance(result, list) and all(
-                        isinstance(r, (TextContent, ImageContent, EmbeddedResource)) for r in result
-                    ):
-                        return result
-                    elif isinstance(result, str):
-                        return [TextContent(type="text", text=result)]
-                    else:
-                        return [TextContent(type="text", text=json.dumps(result, indent=2))]
-
-            except Exception as e:
-                self.logger.error("Error in call_tool for '%s': %s", name, e)
-                return [TextContent(type="text", text=f"Tool execution error: {str(e)}")]
+                            result = {"session_id": session_id, "content": result, "isError": False}
+                    try:
+                        return normalize_result(result)
+                    except (TypeError, ValueError) as exc:
+                        if background:
+                            raise TaskExecutionError(
+                                "serialization", "Task result could not be serialized"
+                            ) from exc
+                        raise
+            except TaskExecutionError:
+                raise
+            except Exception as exc:
+                return normalize_result(f"Tool execution error: {str(exc)}")
+            finally:
+                set_request_context(None)
 
         # ----------------------------- list_resources ----------------------------- #
         async def list_resources() -> List[Resource]:
@@ -848,13 +810,20 @@ class MCPServer:
                 tools.append(tool)
             return ListToolsResult(tools=tools)
 
-        async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResult:
+        async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> Any:
             arguments = params.arguments or {}
+            resolved = resolve_registered(params.name)
+            func = self.tools_registry.get(resolved)
+            task_eligible = (
+                self.task_service and capable(ctx) and getattr(func, "_tool_task", False)
+            )
 
             # Input validation against the listed schema, as mcp 1.x did. Like mcp 1.x, a
             # broken schema is an error result too, not a protocol error.
             try:
                 tool = listed_tools().get(params.name)
+                if tool is None and task_eligible:
+                    tool = listed_tools().get(resolved)
                 if tool is not None:
                     jsonschema.validate(instance=arguments, schema=tool.input_schema)
             except jsonschema.ValidationError as e:
@@ -862,12 +831,42 @@ class MCPServer:
             except Exception as e:
                 return tool_error(str(e))
 
-            return CallToolResult(content=await call_tool(params.name, arguments, ctx))
+            if task_eligible and self.task_service:
+                try:
+                    if (
+                        len(json.dumps(arguments, allow_nan=False).encode())
+                        > self.config.tasks.max_argument_bytes
+                    ):
+                        raise TaskError(
+                            "argument_limit", "Task arguments exceeded their configured limit"
+                        )
+                    snapshot = await ContextSnapshot.capture(
+                        self.session_manager, arguments, self.config.tasks
+                    )
+                    # These closure cells contain only the validated name/arguments,
+                    # never the SDK request context or its live session.
+                    name = params.name
+                    task_arguments = dict(arguments)
+
+                    async def invoke() -> CallToolResult:
+                        return await call_tool(name, task_arguments)
+
+                    timeout = getattr(func, "_tool_timeout", None) or self.tool_timeout
+                    record = await self.task_service.submit(invoke, snapshot, timeout, resolved)
+                    return record.wire(self.config.tasks.poll_interval_ms, created=True)
+                except TaskError as exc:
+                    raise protocol_error(exc) from None
+            return await call_tool(params.name, arguments, ctx)
 
         async def on_list_resources(
             ctx: Any, params: Optional[PaginatedRequestParams]
         ) -> ListResourcesResult:
             return ListResourcesResult(resources=await list_resources())
+
+        async def on_list_resource_templates(
+            ctx: Any, params: Optional[PaginatedRequestParams]
+        ) -> ListResourceTemplatesResult:
+            return ListResourceTemplatesResult(resource_templates=[])
 
         async def on_read_resource(
             ctx: Any, params: ReadResourceRequestParams
@@ -897,8 +896,12 @@ class MCPServer:
             on_list_tools=on_list_tools,
             on_call_tool=on_call_tool,
             on_list_resources=on_list_resources,
+            on_list_resource_templates=on_list_resource_templates,
             on_read_resource=on_read_resource,
         )
+
+        if self.task_service:
+            register_tasks(server, self.task_service)
 
         # ------------------------------------------------------------------ #
         # Transport bootstrapping (stdio / SSE / StreamableHTTP)            #
@@ -934,6 +937,7 @@ class MCPServer:
                 user_payload = request.scope.get("user", {})
                 user_id = _extract_user_id(user_payload)
                 user_token = set_user_context(user_id) if user_id else None
+                claims_token = set_verified_claims(user_payload or None)
 
                 try:
                     async with transport.connect_sse(
@@ -948,6 +952,7 @@ class MCPServer:
                         self.logger.error("Error in SSE handler: %s", e)
                         raise
                 finally:
+                    reset_verified_claims(claims_token)
                     if user_token is not None:
                         reset_user_context(user_token)
                 return Response()
@@ -1018,6 +1023,7 @@ class MCPServer:
                 user_payload = scope.get("user", {})
                 user_id = _extract_user_id(user_payload)
                 user_token = set_user_context(user_id) if user_id else None
+                claims_token = set_verified_claims(user_payload or None)
 
                 try:
                     await session_manager.handle_request(scope, receive, send)
@@ -1029,6 +1035,7 @@ class MCPServer:
                         self.logger.error("Error in StreamableHTTP handler: %s", e)
                         raise
                 finally:
+                    reset_verified_claims(claims_token)
                     if user_token is not None:
                         reset_user_context(user_token)
                 return Response()
@@ -1038,7 +1045,11 @@ class MCPServer:
 
             @contextlib.asynccontextmanager
             async def lifespan(app: Starlette) -> AsyncIterator[None]:
-                async with session_manager.run():
+                async with contextlib.AsyncExitStack() as stack:
+                    if self.task_service:
+                        await self.task_service.start()
+                        stack.push_async_callback(self.task_service.close)
+                    await stack.enter_async_context(session_manager.run())
                     self.logger.info("Application started with StreamableHTTP session manager!")
                     try:
                         yield

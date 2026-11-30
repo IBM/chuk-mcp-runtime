@@ -19,6 +19,15 @@ A robust runtime for the official Model Context Protocol (MCP) — adds proxying
 
 ## Architecture
 
+### MCP Tasks
+
+MCP 2026-07-28 Tasks support and its Redis client are included in the standard
+CHUK installation. Tasks are disabled by default. Selected async tools can use
+shared Redis state and bounded execution inside CHUK. Existing clients continue
+inline; interrupted tasks fail without automatic replay. See
+[`examples/tasks_server.py`](examples/tasks_server.py) and
+[`examples/tasks_client.py`](examples/tasks_client.py) for a working example.
+
 ```
 ┌──────────────────────────┐
 │  Client / Agent          │

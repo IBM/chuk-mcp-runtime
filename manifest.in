@@ -1,6 +1,9 @@
 # Include documentation
 include README.md
 include LICENSE.md
+include examples/tasks_server.py
+include examples/tasks_client.py
+recursive-include tests/tasks *.py *.json *.md
 
 # Include package files
 recursive-include src/chuk_mcp_runtime *.py
