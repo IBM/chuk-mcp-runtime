@@ -9,7 +9,7 @@ progress token, and other request metadata.
 from __future__ import annotations
 
 from contextvars import ContextVar
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from mcp.types.version import MODERN_PROTOCOL_VERSIONS
 
@@ -38,6 +38,7 @@ class MCPRequestContext:
         session: Any = None,
         progress_token: str | int | None = None,
         meta: Any = None,
+        task_progress: Callable[[str], Awaitable[Any]] | None = None,
     ):
         """
         Initialize request context.
@@ -50,6 +51,7 @@ class MCPRequestContext:
         self.session = session
         self.progress_token = progress_token
         self.meta = meta
+        self.task_progress = task_progress
 
     def get_headers(self) -> dict[str, str]:
         """
@@ -92,6 +94,9 @@ class MCPRequestContext:
             # Report step progress
             await ctx.send_progress(progress=3, total=10, message="Step 3 of 10")
         """
+        if self.task_progress is not None:
+            await self.task_progress(message or f"{progress}/{total if total is not None else '?'}")
+            return
         if not self.session:
             logger.warning("No session available for progress notifications")
             return

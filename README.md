@@ -42,6 +42,27 @@ A robust runtime for the official Model Context Protocol (MCP) — adds proxying
 └──────────────────────────┘
 ```
 
+## MCP Tasks
+
+The standard installation includes support for MCP 2026-07-28 Tasks and its Redis
+client. Tasks are disabled by default. To enable them, set `server.type` to
+`streamable-http`, set `tasks.enabled: true`, and mark selected async tools with
+`@mcp_tool(task=True)`. Clients without Tasks support continue to run tools inline.
+Interrupted tasks fail without automatic replay.
+
+Tasks use `tasks.redis_url` when set and fall back to `REDIS_URL`. Use a standalone
+Redis endpoint that permits Lua scripts. If `REDIS_URL` points to a cluster for
+sessions, set `tasks.redis_url` to a standalone endpoint. For TLS, use a certificate
+the Redis client trusts; Tasks do not use `REDIS_TLS_INSECURE`.
+
+To retain task state across Redis restarts, enable persistence and use a `noeviction`
+policy to prevent Redis from evicting task records. If multiple services use the same
+Redis database, set a distinct `tasks.namespace` for each service and use the same
+namespace across that service's replicas.
+
+See [`examples/tasks_server.py`](examples/tasks_server.py) and
+[`examples/tasks_client.py`](examples/tasks_client.py) for a working example.
+
 ## Why CHUK MCP Runtime?
 
 - 🔌 **Multi-Server Proxy** - Connect multiple MCP servers through one unified endpoint

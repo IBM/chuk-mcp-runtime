@@ -10,6 +10,7 @@ import asyncio
 import importlib
 import inspect
 import logging
+from contextlib import aclosing
 from functools import wraps
 from inspect import isasyncgenfunction, iscoroutinefunction
 from typing import (
@@ -212,6 +213,8 @@ def mcp_tool(
     name: str | None = None,
     description: str | None = None,
     timeout: Optional[Union[int, float]] = None,
+    *,
+    task: bool = False,
 ):
     """
     Register an **async** tool (coroutine *or* async-generator).
@@ -221,6 +224,7 @@ def mcp_tool(
     name          custom tool name (defaults to function name)
     description   fallback to function docstring
     timeout       per-tool timeout (seconds)
+    task          allow background execution for clients declaring MCP Tasks support
     """
 
     def decorator(original_func: Callable[..., Any]):
@@ -236,8 +240,9 @@ def mcp_tool(
             # For async generators, create an async generator wrapper
             @wraps(original_func)
             async def async_gen_wrapper(*args, **kwargs):
-                async for item in original_func(*args, **kwargs):
-                    yield item
+                async with aclosing(original_func(*args, **kwargs)) as stream:
+                    async for item in stream:
+                        yield item
 
             wrapper = async_gen_wrapper
         else:
@@ -254,6 +259,7 @@ def mcp_tool(
         wrapper._init_desc = tool_desc
         wrapper._orig_func = original_func
         wrapper._tool_timeout = timeout
+        wrapper._tool_task = task
 
         TOOLS_REGISTRY[tool_name] = wrapper
         return wrapper
@@ -288,8 +294,9 @@ async def _initialize_tool(tool_name: str, placeholder: Callable[..., Any]):
             @wraps(placeholder._orig_func)
             async def final_wrapper(*args, **kwargs):
                 try:
-                    async for item in placeholder._orig_func(*args, **kwargs):
-                        yield item
+                    async with aclosing(placeholder._orig_func(*args, **kwargs)) as stream:
+                        async for item in stream:
+                            yield item
                 except TypeError as exc:
                     sig = inspect.signature(placeholder._orig_func)
                     valid = [p for p in sig.parameters if not p.startswith("__")]
@@ -319,6 +326,7 @@ async def _initialize_tool(tool_name: str, placeholder: Callable[..., Any]):
 
         final_wrapper._mcp_tool = tool_obj
         final_wrapper._tool_timeout = getattr(placeholder, "_tool_timeout", None)
+        final_wrapper._tool_task = getattr(placeholder, "_tool_task", False)
 
         TOOLS_REGISTRY[tool_name] = final_wrapper
         placeholder._needs_init = False  # mark done

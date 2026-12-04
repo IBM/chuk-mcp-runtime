@@ -7,6 +7,13 @@ server:
   type: "stdio"   # "stdio" or "sse" or "streamable-http"
   #auth: "bearer" # this line is needed to enable bearer auth
 
+# Optional MCP 2026-07-28 Tasks (Streamable HTTP only).
+# Set REDIS_URL to a standalone Redis endpoint or override it with tasks.redis_url.
+# Mark selected tools with @mcp_tool(task=True).
+tasks:
+  enabled: false
+  accept_new: true
+
 # Logging configuration - controls all logging behavior
 logging:
   level: "WARNING"  # Changed from INFO to WARNING for quieter default
