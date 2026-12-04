@@ -1,4 +1,4 @@
-"""Run with CHUK_MCP_TASKS_REDIS_URL set and `tasks.enabled` true."""
+"""Run with REDIS_URL pointing to a standalone Redis instance."""
 
 import argparse
 import asyncio

@@ -33,6 +33,7 @@ from inspect import (
     iscoroutinefunction,
 )
 from typing import Any, AsyncIterator, Callable, List, Optional, Union
+from urllib.parse import urlsplit
 
 import jsonschema
 import uvicorn
@@ -480,10 +481,20 @@ class MCPServer:
             url = (
                 tasks_cfg.redis_url.get_secret_value()
                 if tasks_cfg.redis_url
-                else os.getenv("CHUK_MCP_TASKS_REDIS_URL")
+                else os.getenv("REDIS_URL")
             )
             if not url:
-                raise ValueError("Tasks require redis_url or CHUK_MCP_TASKS_REDIS_URL")
+                raise ValueError("Tasks require tasks.redis_url or REDIS_URL")
+            try:
+                redis_hosts = urlsplit(url).netloc.rsplit("@", 1)[-1]
+            except ValueError:
+                raise ValueError(
+                    "Invalid Tasks Redis URL; check tasks.redis_url or REDIS_URL"
+                ) from None
+            if "," in redis_hosts:
+                raise ValueError(
+                    "Tasks require standalone Redis; set tasks.redis_url to a standalone endpoint"
+                )
             self.task_service = TaskService(
                 RedisTaskStore(
                     tasks_cfg,

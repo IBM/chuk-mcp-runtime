@@ -17,12 +17,14 @@ from typing import Any
 from mcp.types import CallToolResult, TextContent
 
 from chuk_mcp_runtime.common.tool_results import serialize_task_result
+from chuk_mcp_runtime.session.native_session_management import SessionNotFoundError
 from chuk_mcp_runtime.tasks.context import ContextSnapshot, bind_context
 from chuk_mcp_runtime.tasks.errors import TaskError, TaskExecutionError, TaskStoreUnavailableError
 from chuk_mcp_runtime.tasks.models import TaskRecord
 from chuk_mcp_runtime.tasks.store import TaskStore
 from chuk_mcp_runtime.types import TasksConfig
 
+# Log exception types only; messages can include credentials or session identifiers.
 logger = logging.getLogger(__name__)
 
 
@@ -130,8 +132,10 @@ class TaskService:
 
             execution.task.add_done_callback(done)
             return record
-        except BaseException:
+        except BaseException as exc:
             self._slots -= 1
+            if isinstance(exc, Exception) and not isinstance(exc, TaskError):
+                logger.error("Unexpected task admission failure (%s)", type(exc).__name__)
             if record is not None:
                 failure = TaskExecutionError("context", "Task execution context is unavailable")
                 await asyncio.shield(
@@ -195,7 +199,9 @@ class TaskService:
             except TaskError:
                 self._signal(execution, "lease_lost")
                 return
-            except Exception:
+            except Exception as exc:
+                if not isinstance(exc, SessionNotFoundError):
+                    logger.error("Unexpected task heartbeat failure (%s)", type(exc).__name__)
                 self._signal(execution, "session_expired")
                 return
 
@@ -274,7 +280,9 @@ class TaskService:
                 outcome = {"status": "cancelled"}
             else:
                 outcome = {"status": "failed", "error": exc.error_data()}
-        except Exception:
+        except Exception as exc:
+            if not isinstance(exc, TaskError):
+                logger.error("Unexpected task execution failure (%s)", type(exc).__name__)
             failure = TaskExecutionError(
                 "execution", "Task infrastructure failed; outcome may be uncertain"
             )
