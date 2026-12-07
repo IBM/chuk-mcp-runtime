@@ -1,4 +1,4 @@
-"""Run with REDIS_URL pointing to a standalone Redis instance."""
+"""Set TASKS_REDIS_URL to a standalone Redis instance before running."""
 
 import argparse
 import asyncio

@@ -43,7 +43,7 @@ async def processes(tmp_path):
         port = port or free_port()
         env = {
             **os.environ,
-            "REDIS_URL": url,
+            "TASKS_REDIS_URL": url,
             "CHUK_TASK_TEST_PORT": str(port),
             "CHUK_TASK_TEST_HOST_NAME": host_name,
             "CHUK_TASK_TEST_EFFECT_PATH": str(effect_path),

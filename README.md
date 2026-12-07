@@ -50,9 +50,18 @@ client. Tasks are disabled by default. To enable them, set `server.type` to
 `@mcp_tool(task=True)`. Clients without Tasks support continue to run tools inline.
 Interrupted tasks fail without automatic replay.
 
-Set `REDIS_URL` to a standalone Redis endpoint that permits Lua scripts. Tasks
-do not support Redis Cluster. For TLS, use a certificate the Redis client trusts;
-Tasks do not use `REDIS_TLS_INSECURE`.
+When Tasks are enabled, set `TASKS_REDIS_URL` to a standalone Redis endpoint that
+permits Lua scripts. Sessions and artifacts can keep using their existing Redis
+configuration. If they already use standalone Redis, both variables can point to
+the same instance. For example, to keep sessions on a cluster:
+
+```bash
+export REDIS_URL=redis://node1:7000,node2:7001,node3:7002
+export TASKS_REDIS_URL=redis://tasks-redis:6379/0
+```
+
+For TLS, use a certificate the Redis client trusts. Tasks do not use
+`REDIS_TLS_INSECURE`.
 
 To retain task state across Redis restarts, enable persistence and use a `noeviction`
 policy to prevent Redis from evicting task records. Tasks use `host.name` to separate
@@ -551,6 +560,7 @@ streamable-http:
   max_sessions: null               # stateless: false only - max concurrent sessions (default: no limit)
 
 # MCP Tasks (requires server.type: "streamable-http" when enabled)
+# TASKS_REDIS_URL is required when enabled.
 tasks:
   enabled: false                   # Opt in to background Tasks
   accept_new: true                 # Set to false to let existing tasks finish without accepting new ones
@@ -715,10 +725,10 @@ tasks:
   enabled: true
 ```
 
-Start a standalone Redis instance that permits Lua scripts and set `REDIS_URL`
-(for local development: `export REDIS_URL=redis://127.0.0.1:6379/0`). Mark a
-registered async tool with `@mcp_tool(task=True)` and use an MCP client that
-supports Tasks. See [MCP Tasks](#mcp-tasks) for the example scripts.
+Start a standalone Redis instance that permits Lua scripts and set `TASKS_REDIS_URL`
+(for local development: `export TASKS_REDIS_URL=redis://127.0.0.1:6379/0`). Mark a
+registered async tool with `@mcp_tool(task=True)` and use an MCP client that supports
+Tasks. See [MCP Tasks](#mcp-tasks) for the example scripts.
 
 **Proxy only (no local tools):**
 ```yaml
@@ -2363,7 +2373,7 @@ CHUK_MCP_LOG_LEVEL=DEBUG chuk-mcp-server --config prod.yaml
 | `DEPLOYMENT_ID` | Deployment identifier | `us-east-1`, `us-west-1` | Prevent key collisions |
 | `SANDBOX_REGISTRY_TTL` | Sandbox registry TTL (seconds) | `86400` | Customize expiration |
 
-MCP Tasks use `REDIS_URL` and require standalone Redis. See [MCP Tasks](#mcp-tasks).
+Set `TASKS_REDIS_URL` to a standalone Redis endpoint when [MCP Tasks](#mcp-tasks) are enabled.
 
 **Sandbox ID Resolution** (first match wins):
 1. Config file: `sessions.sandbox_id`

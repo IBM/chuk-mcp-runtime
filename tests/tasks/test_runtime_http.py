@@ -213,7 +213,7 @@ async def rpc_factory(monkeypatch, clear_tools_registry):
         runtime.session_manager = MemorySessions()
         runtime._setup_artifact_store = AsyncMock()
         with monkeypatch.context() as env:
-            env.setenv("REDIS_URL", redis_url)
+            env.setenv("TASKS_REDIS_URL", redis_url)
             await runtime.serve()
         app = apps[-1]
         try:
