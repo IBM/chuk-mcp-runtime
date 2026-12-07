@@ -52,7 +52,7 @@ async def main():
     global runtime
     runtime = MCPServer(
         {
-            "host": {"name": "task-process-acceptance"},
+            "host": {"name": os.environ["CHUK_TASK_TEST_HOST_NAME"]},
             "server": {
                 "type": "streamable-http",
                 "auth": "bearer" if os.getenv("CHUK_TASK_TEST_AUTH") else None,
@@ -70,8 +70,6 @@ async def main():
             },
             "tasks": {
                 "enabled": True,
-                "redis_url": os.environ["CHUK_TASKS_TEST_REDIS_URL"],
-                "namespace": os.environ["CHUK_TASK_TEST_NAMESPACE"],
                 "heartbeat_seconds": 0.1,
                 "reaper_seconds": 0.1,
                 "lease_seconds": 1,

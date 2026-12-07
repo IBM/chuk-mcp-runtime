@@ -8,7 +8,7 @@ server:
   #auth: "bearer" # this line is needed to enable bearer auth
 
 # Optional MCP 2026-07-28 Tasks (Streamable HTTP only).
-# Set REDIS_URL to a standalone Redis endpoint or override it with tasks.redis_url.
+# Set REDIS_URL to a standalone Redis endpoint.
 # Mark selected tools with @mcp_tool(task=True).
 tasks:
   enabled: false

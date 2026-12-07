@@ -187,16 +187,17 @@ async def rpc_factory(monkeypatch, clear_tools_registry):
         return str(value)
 
     @contextlib.asynccontextmanager
-    async def create(*, authenticated=False, enabled=True, overrides=None, copy_registry=False):
+    async def create(
+        *, authenticated=False, enabled=True, overrides=None, copy_registry=False, redis_url=url
+    ):
         config = {
+            "host": {"name": "http-" + uuid.uuid4().hex},
             "server": {"type": "streamable-http", "auth": "bearer" if authenticated else None},
             "artifacts": {"enabled": False, "storage_provider": "memory"},
             "sessions": {"sandbox_id": "http-task-tests"},
             "tools": {"timeout": 3},
             "tasks": {
                 "enabled": enabled,
-                "redis_url": url,
-                "namespace": "http-" + uuid.uuid4().hex,
                 "heartbeat_seconds": 0.1,
                 "lease_seconds": 5,
                 "redis_timeout_seconds": 1,
@@ -211,7 +212,9 @@ async def rpc_factory(monkeypatch, clear_tools_registry):
         )
         runtime.session_manager = MemorySessions()
         runtime._setup_artifact_store = AsyncMock()
-        await runtime.serve()
+        with monkeypatch.context() as env:
+            env.setenv("REDIS_URL", redis_url)
+            await runtime.serve()
         app = apps[-1]
         try:
             async with app.router.lifespan_context(app):
@@ -220,7 +223,7 @@ async def rpc_factory(monkeypatch, clear_tools_registry):
                 ) as client:
                     yield RPC(client, runtime)
         finally:
-            if runtime.task_service and config["tasks"]["redis_url"] == url:
+            if runtime.task_service and redis_url == url:
                 store = runtime.task_service.store
                 keys = [k async for k in store.redis.scan_iter(match=store.prefix + ":*")]
                 if keys:
@@ -370,7 +373,7 @@ async def test_generators_and_failure_mapping(rpc_factory):
 
 
 async def test_redis_unavailable_does_not_break_inline(rpc_factory):
-    async with rpc_factory(overrides={"redis_url": "redis://127.0.0.1:1/0"}) as rpc:
+    async with rpc_factory(redis_url="redis://127.0.0.1:1/0") as rpc:
         reply = await rpc.call("tools/call", {"name": "typed"}, capable=False)
         assert reply["result"]["content"][0]["text"] == "hello"
         failed = await rpc.call("tools/call", {"name": "typed"})
@@ -378,7 +381,7 @@ async def test_redis_unavailable_does_not_break_inline(rpc_factory):
 
 
 async def test_disabled_feature_does_not_advertise_or_connect(rpc_factory):
-    async with rpc_factory(enabled=False, overrides={"redis_url": "redis://127.0.0.1:1/0"}) as rpc:
+    async with rpc_factory(enabled=False, redis_url="redis://127.0.0.1:1/0") as rpc:
         discover = await rpc.call("server/discover")
         assert TASKS_EXTENSION not in discover["result"]["capabilities"].get("extensions", {})
         reply = await rpc.call("tools/call", {"name": "typed"})

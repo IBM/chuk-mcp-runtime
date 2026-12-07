@@ -10,7 +10,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # ─────────────────────────── Enums ──────────────────────────────
 
@@ -255,8 +255,6 @@ class TasksConfig(BaseModel):
 
     enabled: bool = False
     accept_new: bool = True
-    redis_url: Optional[SecretStr] = None
-    namespace: Optional[str] = Field(default=None, min_length=1, max_length=256)
     concurrency: int = Field(default=10, ge=1)
     poll_interval_ms: int = Field(default=1000, ge=1)
     heartbeat_seconds: float = Field(default=5, gt=0)

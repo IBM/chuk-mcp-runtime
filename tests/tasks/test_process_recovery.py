@@ -33,7 +33,7 @@ async def processes(tmp_path):
     url = os.getenv("CHUK_TASKS_TEST_REDIS_URL")
     if not url:
         pytest.skip("Set CHUK_TASKS_TEST_REDIS_URL for real process recovery")
-    namespace = "process-" + uuid.uuid4().hex
+    host_name = "process-" + uuid.uuid4().hex
     effect_path = tmp_path / "external-effects.txt"
     worker = Path(__file__).parent / "fixtures/runtime_worker.py"
     logs = []
@@ -43,8 +43,9 @@ async def processes(tmp_path):
         port = port or free_port()
         env = {
             **os.environ,
+            "REDIS_URL": url,
             "CHUK_TASK_TEST_PORT": str(port),
-            "CHUK_TASK_TEST_NAMESPACE": namespace,
+            "CHUK_TASK_TEST_HOST_NAME": host_name,
             "CHUK_TASK_TEST_EFFECT_PATH": str(effect_path),
             "JWT_SECRET_KEY": credentials.JWT_SECRET_KEY,
             "JWT_ALGORITHM": credentials.JWT_ALGORITHM,
@@ -86,7 +87,7 @@ async def processes(tmp_path):
                 child.wait(timeout=5)
         for log in logs:
             log.close()
-        state = RedisTaskStore(TasksConfig(), url, namespace, "cleanup")
+        state = RedisTaskStore(TasksConfig(), url, host_name, "cleanup")
         keys = [key async for key in state.redis.scan_iter(match=state.prefix + ":*")]
         if keys:
             await state.redis.delete(*keys)

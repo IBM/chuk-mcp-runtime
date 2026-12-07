@@ -24,14 +24,6 @@ def test_disabled_default_and_transport_validation():
         RuntimeConfig.from_dict({"tasks": {"enabled": True}})
     with pytest.raises(ValidationError, match="lease"):
         TasksConfig(heartbeat_seconds=29)
-    config = RuntimeConfig.from_dict(
-        {
-            "server": {"type": "streamable-http"},
-            "tasks": {"enabled": True, "redis_url": "redis://user:secret@localhost:6379"},
-        }
-    )
-    assert "secret" not in repr(config)
-    assert "secret" not in str(config.to_dict())
 
 
 @pytest.mark.asyncio

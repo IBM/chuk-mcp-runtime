@@ -30,7 +30,7 @@ async def main(port: int = 8000):
                 "storage_provider": "memory",
                 "session_provider": "memory",
             },
-            "tasks": {"enabled": True, "namespace": "tasks-example"},
+            "tasks": {"enabled": True},
         }
     ).serve()
 

@@ -478,28 +478,20 @@ class MCPServer:
         update_naming_maps()
         if self.config.tasks.enabled:
             tasks_cfg = self.config.tasks
-            url = (
-                tasks_cfg.redis_url.get_secret_value()
-                if tasks_cfg.redis_url
-                else os.getenv("REDIS_URL")
-            )
+            url = os.getenv("REDIS_URL")
             if not url:
-                raise ValueError("Tasks require tasks.redis_url or REDIS_URL")
+                raise ValueError("Tasks require REDIS_URL")
             try:
                 redis_hosts = urlsplit(url).netloc.rsplit("@", 1)[-1]
             except ValueError:
-                raise ValueError(
-                    "Invalid Tasks Redis URL; check tasks.redis_url or REDIS_URL"
-                ) from None
+                raise ValueError("Tasks require a valid REDIS_URL") from None
             if "," in redis_hosts:
-                raise ValueError(
-                    "Tasks require standalone Redis; set tasks.redis_url to a standalone endpoint"
-                )
+                raise ValueError("Tasks require REDIS_URL to point to standalone Redis")
             self.task_service = TaskService(
                 RedisTaskStore(
                     tasks_cfg,
                     url,
-                    tasks_cfg.namespace or self.server_name,
+                    self.server_name,
                     secrets.token_urlsafe(32),
                 ),
                 tasks_cfg,
