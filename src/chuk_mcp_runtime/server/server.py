@@ -85,7 +85,7 @@ from chuk_mcp_runtime.common.tool_naming import resolve_tool_name, update_naming
 from chuk_mcp_runtime.common.tool_results import collect_result, normalize_result
 from chuk_mcp_runtime.common.verify_credentials import validate_token
 from chuk_mcp_runtime.server.event_store import InMemoryEventStore
-from chuk_mcp_runtime.server.logging_config import get_logger
+from chuk_mcp_runtime.server.logging_config import get_logger, log_exception_frames
 from chuk_mcp_runtime.server.request_context import (
     MCPRequestContext,
     set_request_context,
@@ -598,6 +598,7 @@ class MCPServer:
                         except TaskExecutionError:
                             raise
                         except Exception as exc:
+                            log_exception_frames(self.logger, "Tool streaming failed", exc)
                             return normalize_result(f"Streaming error: {str(exc)}")
                     if isinstance(result, CallToolResult):
                         return result
@@ -619,6 +620,7 @@ class MCPServer:
             except TaskExecutionError:
                 raise
             except Exception as exc:
+                log_exception_frames(self.logger, "Tool execution failed", exc)
                 return normalize_result(f"Tool execution error: {str(exc)}")
             finally:
                 set_request_context(None)

@@ -8,6 +8,7 @@ formats, and per-logger overrides based on configuration.
 import logging
 import os
 import sys
+import traceback
 from logging import Logger
 from typing import Any, Dict
 
@@ -109,6 +110,17 @@ def get_logger(name: str = None, config: Dict[str, Any] = None) -> Logger:
 
     # return the logger
     return logger
+
+
+def log_exception_frames(logger: Logger, message: str, exc: Exception) -> None:
+    """Log where an exception happened without exposing its message or local values."""
+    if not logger.isEnabledFor(logging.ERROR):
+        return
+    frames = "\n".join(
+        f"  {os.path.basename(frame.f_code.co_filename)}:{lineno} in {frame.f_code.co_name}"
+        for frame, lineno in traceback.walk_tb(exc.__traceback__)
+    )
+    logger.error("%s (%s)\n%s", message, type(exc).__name__, frames, stacklevel=2)
 
 
 # Create a default logger for the module
