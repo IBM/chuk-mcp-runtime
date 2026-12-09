@@ -37,3 +37,18 @@ async def store(tasks_config):
         if keys:
             await state.redis.delete(*keys)
         await state.close()
+
+
+@pytest.fixture
+def fast_config():
+    """Short intervals for Redis-free unit tests of the task service."""
+    return TasksConfig(
+        heartbeat_seconds=0.02,
+        lease_seconds=0.5,
+        redis_timeout_seconds=0.05,
+        reaper_seconds=0.02,
+        retention_seconds=1,
+        shutdown_grace_seconds=0,
+        max_creations_per_second=1000,
+        max_status_bytes=5,
+    )
