@@ -10,7 +10,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # ─────────────────────────── Enums ──────────────────────────────
 
@@ -248,6 +248,39 @@ class MCPServerConfig(BaseModel):
     prompts: Optional[dict[str, Any]] = Field(default=None, description="Prompts configuration")
 
 
+class TasksConfig(BaseModel):
+    """Opt-in, local execution with shared Redis state (MCP 2026-07-28)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    enabled: bool = False
+    accept_new: bool = True
+    concurrency: int = Field(default=10, ge=1)
+    poll_interval_ms: int = Field(default=1000, ge=1)
+    heartbeat_seconds: float = Field(default=5, gt=0)
+    lease_seconds: float = Field(default=30, gt=0)
+    reaper_seconds: float = Field(default=5, gt=0)
+    redis_timeout_seconds: float = Field(default=2, gt=0)
+    retention_seconds: float = Field(default=86400, gt=0)
+    shutdown_grace_seconds: float = Field(default=10, ge=0)
+    max_argument_bytes: int = Field(default=1024 * 1024, ge=1)
+    max_header_bytes: int = Field(default=64 * 1024, ge=1)
+    max_result_bytes: int = Field(default=4 * 1024 * 1024, ge=1024)
+    max_generator_items: int = Field(default=10000, ge=1)
+    max_status_bytes: int = Field(default=4096, ge=1)
+    max_records: int = Field(default=10000, ge=1)
+    max_store_bytes: int = Field(default=256 * 1024 * 1024, ge=1)
+    max_creations_per_second: int = Field(default=10, ge=1)
+
+    @model_validator(mode="after")
+    def validate_lease(self):
+        if self.heartbeat_seconds + 2 * self.redis_timeout_seconds >= self.lease_seconds:
+            raise ValueError("task lease must exceed heartbeat plus two Redis timeouts")
+        if self.max_store_bytes < self.max_result_bytes + 65536:
+            raise ValueError("task storage budget must fit a result plus 64 KiB metadata")
+        return self
+
+
 class RuntimeConfig(BaseModel):
     """Complete MCP runtime configuration."""
 
@@ -260,6 +293,7 @@ class RuntimeConfig(BaseModel):
     proxy: ProxyConfig = Field(default_factory=ProxyConfig)
     sessions: SessionsConfig = Field(default_factory=SessionsConfig)
     artifacts: ArtifactsConfig = Field(default_factory=ArtifactsConfig)
+    tasks: TasksConfig = Field(default_factory=TasksConfig)
     sse: SSEConfig = Field(default_factory=SSEConfig)
     streamable_http: StreamableHTTPConfig = Field(
         default_factory=StreamableHTTPConfig, alias="streamable-http"
@@ -268,6 +302,12 @@ class RuntimeConfig(BaseModel):
     session_tools: dict[str, Any] = Field(
         default_factory=dict, description="Session tools configuration"
     )
+
+    @model_validator(mode="after")
+    def validate_tasks_transport(self):
+        if self.tasks.enabled and self.server.type != ServerType.STREAMABLE_HTTP:
+            raise ValueError("Tasks require the streamable-http transport")
+        return self
 
     @classmethod
     def from_dict(cls, config: dict[str, Any]) -> RuntimeConfig:

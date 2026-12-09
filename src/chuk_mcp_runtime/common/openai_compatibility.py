@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import inspect
 import re
+from contextlib import aclosing
 from typing import Any, Callable, Dict, List, Optional
 
 from chuk_mcp_runtime.common.mcp_tool_decorator import TOOLS_REGISTRY, Tool
@@ -66,14 +67,21 @@ async def _build_wrapper_from_schema(
 
     kwargs_dict = "{" + ", ".join(kw_map) + "}"
 
+    invoke = (
+        "async with __aclosing(__target(**kwargs)) as stream:\n"
+        "        async for part in stream:\n"
+        "            yield part"
+        if inspect.isasyncgenfunction(target)
+        else "return await __target(**kwargs)"
+    )
     src = f"""
 async def _alias({arg_sig}):
     kwargs = {kwargs_dict}
     kwargs = {{k: v for k, v in kwargs.items() if v is not None}}
-    return await __target(**kwargs)
+    {invoke}
 """
 
-    loc: Dict[str, Any] = {"__default_target": target}
+    loc: Dict[str, Any] = {"__default_target": target, "__aclosing": aclosing}
     exec(src, loc)  # nosec B102 - Safe dynamic function creation for OpenAI compatibility
     fn = loc["_alias"]
     fn.__name__ = alias_name
@@ -129,6 +137,8 @@ async def create_openai_compatible_wrapper(
         input_schema=schema,
     )
     alias_fn._mcp_tool = alias_meta  # type: ignore[attr-defined]
+    alias_fn._tool_task = getattr(original_func, "_tool_task", False)  # type: ignore[attr-defined]
+    alias_fn._tool_timeout = getattr(original_func, "_tool_timeout", None)  # type: ignore[attr-defined]
 
     return alias_fn
 

@@ -166,15 +166,31 @@ async def test_non_conforming_schema_is_left_out_not_fatal(runtime_server):
 @pytest.mark.parametrize("mode", PROTOCOLS)
 async def test_resources(runtime_server, mode):
     async with Client(runtime_server, mode=mode) as client:
-        listed = (await client.list_resources()).resources
+        listing = await client.list_resources()
+        listed = listing.resources
         assert [str(r.uri) for r in listed] == ["test://hello"]
 
-        contents = (await client.read_resource("test://hello")).contents
+        result = await client.read_resource("test://hello")
+        contents = result.contents
         assert contents[0].text == "hello"
         assert contents[0].mime_type == "text/plain"
+        if mode == "auto":
+            assert listing.ttl_ms == result.ttl_ms == 0
+            assert listing.cache_scope == result.cache_scope == "private"
 
         with pytest.raises(MCPError, match="Resource not found: test://missing"):
             await client.read_resource("test://missing")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", PROTOCOLS)
+async def test_resource_templates_return_empty_list(runtime_server, mode):
+    async with Client(runtime_server, mode=mode) as client:
+        result = await client.list_resource_templates()
+        assert result.resource_templates == []
+        if mode == "auto":
+            assert result.ttl_ms == 0
+            assert result.cache_scope == "private"
 
 
 @pytest.mark.asyncio

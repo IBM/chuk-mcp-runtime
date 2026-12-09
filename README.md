@@ -42,6 +42,36 @@ A robust runtime for the official Model Context Protocol (MCP) — adds proxying
 └──────────────────────────┘
 ```
 
+## MCP Tasks
+
+The standard installation includes support for MCP 2026-07-28 Tasks and its Redis
+client. Tasks are disabled by default. To enable them, set `server.type` to
+`streamable-http`, set `tasks.enabled: true`, and mark selected async tools with
+`@mcp_tool(task=True)`. Clients without Tasks support continue to run tools inline.
+Interrupted tasks fail without automatic replay.
+
+When Tasks are enabled, set `TASKS_REDIS_URL` to a standalone Redis endpoint that
+permits Lua scripts. Sessions and artifacts can keep using their existing Redis
+configuration. If they already use standalone Redis, both variables can point to
+the same instance. For example, to keep sessions on a cluster:
+
+```bash
+export REDIS_URL=redis://node1:7000,node2:7001,node3:7002
+export TASKS_REDIS_URL=redis://tasks-redis:6379/0
+```
+
+For TLS, use a certificate the Redis client trusts. Tasks do not use
+`REDIS_TLS_INSECURE`.
+
+To retain task state across Redis restarts, enable persistence and use a `noeviction`
+policy to prevent Redis from evicting task records. Tasks use `host.name` to separate
+their records in Redis. If multiple services share a Redis database, give each service
+a distinct `host.name` and use the same name across its replicas.
+
+See [Minimal Configurations](#minimal-configurations) for the YAML setup, or
+[`examples/tasks_server.py`](examples/tasks_server.py) and
+[`examples/tasks_client.py`](examples/tasks_client.py) for a working example.
+
 ## Why CHUK MCP Runtime?
 
 - 🔌 **Multi-Server Proxy** - Connect multiple MCP servers through one unified endpoint
@@ -529,6 +559,12 @@ streamable-http:
   session_idle_timeout: null       # stateless: false only - close sessions idle for N seconds (default: never)
   max_sessions: null               # stateless: false only - max concurrent sessions (default: no limit)
 
+# MCP Tasks (requires server.type: "streamable-http" when enabled)
+# TASKS_REDIS_URL is required when enabled.
+tasks:
+  enabled: false                   # Opt in to background Tasks
+  accept_new: true                 # Set to false to let existing tasks finish without accepting new ones
+
 # ============================================
 # LOGGING CONFIGURATION
 # ============================================
@@ -630,6 +666,9 @@ mcp_servers:
     api_key: "your-api-key"        # Or set via API_KEY env var
 ```
 
+See [`TasksConfig`](src/chuk_mcp_runtime/types.py#L251) for the remaining task
+settings and defaults, including timeouts, retention, and storage limits.
+
 ### Configuration Priority
 
 Settings are resolved in this order (highest to lowest):
@@ -676,6 +715,20 @@ streamable-http:
   json_response: true
   stateless: true
 ```
+
+**Streamable HTTP with MCP Tasks:**
+```yaml
+server:
+  type: "streamable-http"
+
+tasks:
+  enabled: true
+```
+
+Start a standalone Redis instance that permits Lua scripts and set `TASKS_REDIS_URL`
+(for local development: `export TASKS_REDIS_URL=redis://127.0.0.1:6379/0`). Mark a
+registered async tool with `@mcp_tool(task=True)` and use an MCP client that supports
+Tasks. See [MCP Tasks](#mcp-tasks) for the example scripts.
 
 **Proxy only (no local tools):**
 ```yaml
@@ -2319,6 +2372,8 @@ CHUK_MCP_LOG_LEVEL=DEBUG chuk-mcp-server --config prod.yaml
 | `ENVIRONMENT` | Environment name for namespacing | `production`, `staging`, `dev` | Multi-environment isolation |
 | `DEPLOYMENT_ID` | Deployment identifier | `us-east-1`, `us-west-1` | Prevent key collisions |
 | `SANDBOX_REGISTRY_TTL` | Sandbox registry TTL (seconds) | `86400` | Customize expiration |
+
+Set `TASKS_REDIS_URL` to a standalone Redis endpoint when [MCP Tasks](#mcp-tasks) are enabled.
 
 **Sandbox ID Resolution** (first match wins):
 1. Config file: `sessions.sandbox_id`
