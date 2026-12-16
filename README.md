@@ -178,6 +178,7 @@ uv pip install tzdata
 - [Configuration Reference](#configuration-reference)
 - [Proxy Configuration Examples](#proxy-configuration-examples)
 - [Creating Local Tools](#creating-local-mcp-tools)
+- [MCP Apps](#mcp-apps)
 - [MCP Resources](#mcp-resources)
 - [Progress Notifications](#progress-notifications)
 - [Request Context & Headers](#request-context--headers)
@@ -1004,6 +1005,31 @@ mcp_servers:
 ```bash
 chuk-mcp-server --config config.yaml
 ```
+
+## MCP Apps
+
+[MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) let local tools
+display HTML in compatible clients. Register a `ui://` resource and link it to
+the tool using `app=`. No extra configuration is required.
+
+```python
+from chuk_mcp_runtime import AppResource, AppTool, mcp_resource, mcp_tool
+
+APP_URI = "ui://example/preview.html"
+
+
+@mcp_resource(uri=APP_URI, name="Preview", app=AppResource())
+def preview() -> str:
+    return "<p>Preview is ready.</p>"
+
+
+@mcp_tool(app=AppTool(resource_uri=APP_URI))
+async def open_preview() -> str:
+    """Open the preview."""
+    return "Preview is ready."
+```
+
+See the [chart demo](examples/README.md#mcp-apps) for a runnable example.
 
 ## MCP Resources
 

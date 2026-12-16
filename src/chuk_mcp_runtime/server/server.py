@@ -41,6 +41,7 @@ import uvicorn
 # ─────────────────────────── chuk_artifacts integration ──────────────────────
 from chuk_artifacts import ArtifactNotFoundError, ArtifactStore
 from mcp.server import Server
+from mcp.server.apps import APP_MIME_TYPE
 from mcp.server.sse import SseServerTransport
 from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
@@ -71,6 +72,7 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from chuk_mcp_runtime.apps import _register_apps
 from chuk_mcp_runtime.common.mcp_resource_decorator import (
     get_registered_resources,
     get_resource_function,
@@ -219,6 +221,23 @@ def _runtime_version() -> str:
         return package_version("chuk-mcp-runtime")
     except PackageNotFoundError:
         return ""
+
+
+def _resource_contents(
+    uri: str, data: str | bytes, resource: Resource | None = None
+) -> TextResourceContents | BlobResourceContents:
+    # The App profile is required on reads. Keep existing MIME defaults for
+    # ordinary resources and artifacts.
+    mime_type = APP_MIME_TYPE if resource and resource.mime_type == APP_MIME_TYPE else None
+    meta = resource.meta if resource is not None else None
+    if isinstance(data, bytes):
+        return BlobResourceContents(
+            uri=uri,
+            blob=base64.b64encode(data).decode(),
+            mime_type=mime_type or "application/octet-stream",
+            _meta=meta,
+        )
+    return TextResourceContents(uri=uri, text=data, mime_type=mime_type or "text/plain", _meta=meta)
 
 
 # ------------------------------------------------------------------------------
@@ -684,7 +703,7 @@ class MCPServer:
             return all_resources
 
         # ----------------------------- read_resource ----------------------------- #
-        async def read_resource(uri: str):
+        async def read_resource(uri: str) -> TextResourceContents | BlobResourceContents:
             """
             Read resource content from custom resources or artifacts.
 
@@ -706,16 +725,9 @@ class MCPServer:
                     if inspect.iscoroutine(result):
                         result = await result
 
-                    # Get MIME type from metadata
-                    mime_type = getattr(resource_func, "_mcp_resource", None)
-                    mime = mime_type.mime_type if mime_type else "text/plain"
-
-                    # SDK accepts: str | bytes | Iterable[ReadResourceContents]
-                    # Return raw string/bytes for simple cases
-                    if isinstance(result, bytes):
-                        return result
-                    else:
-                        return str(result)
+                    resource = getattr(resource_func, "_mcp_resource", None)
+                    data = result if isinstance(result, bytes) else str(result)
+                    return _resource_contents(uri, data, resource)
 
                 except Exception as e:
                     self.logger.error("Failed to read custom resource %s: %s", uri, e)
@@ -757,12 +769,9 @@ class MCPServer:
                     data = await self.artifact_store.retrieve(artifact_id)
                     mime = metadata.get("mime", "application/octet-stream")
 
-                    # SDK accepts: str | bytes | Iterable[ReadResourceContents]
-                    # Return raw string/bytes for simple cases
-                    if mime.startswith("text/"):
-                        return data.decode("utf-8")
-                    else:
-                        return data
+                    return _resource_contents(
+                        uri, data.decode("utf-8") if mime.startswith("text/") else data
+                    )
 
                 except ArtifactNotFoundError:
                     self.logger.warning("Artifact resource not found: %s", uri)
@@ -877,21 +886,12 @@ class MCPServer:
             ctx: Any, params: ReadResourceRequestParams
         ) -> ReadResourceResult:
             try:
-                data = await read_resource(params.uri)
+                contents = await read_resource(params.uri)
             except ValueError as e:
                 # Keep the message on every protocol version (mcp 2 reports unexpected
                 # exceptions as a bare "Internal server error"); codes as in mcp's MCPServer
                 code = INVALID_PARAMS if str(e).startswith("Resource not found") else INTERNAL_ERROR
                 raise MCPError(code=code, message=str(e), data={"uri": params.uri}) from e
-            contents: Union[TextResourceContents, BlobResourceContents]
-            if isinstance(data, bytes):
-                contents = BlobResourceContents(
-                    uri=params.uri,
-                    blob=base64.b64encode(data).decode(),
-                    mime_type="application/octet-stream",
-                )
-            else:
-                contents = TextResourceContents(uri=params.uri, text=data, mime_type="text/plain")
             return ReadResourceResult(contents=[contents])
 
         server = Server(
@@ -905,6 +905,7 @@ class MCPServer:
             on_read_resource=on_read_resource,
         )
 
+        _register_apps(server, listed_tools().values(), get_registered_resources())
         if self.task_service:
             register_tasks(server, self.task_service)
 

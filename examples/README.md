@@ -150,6 +150,18 @@ ARTIFACT_BUCKET=my-bucket uv run python examples/artifacts_ibm_cos.py
 
 ## Feature Demos
 
+### MCP Apps
+
+**[`mcp_apps_demo.py`](mcp_apps_demo.py)** - Render a chart from a tool result,
+based on [FastMCP's custom HTML example](https://gofastmcp.com/docs/apps/low-level).
+
+```bash
+uv run python examples/mcp_apps_demo.py
+```
+
+Connect an MCP Apps client to `http://127.0.0.1:3001/mcp/` using Streamable HTTP
+and call `generate_chart` with `{"data": [4, 7, 5]}`.
+
 ### Resources
 **`resources_e2e_demo.py`** - End-to-end demonstration of MCP resources
 - Custom resources with `@mcp_resource` decorator

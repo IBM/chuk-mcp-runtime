@@ -11,6 +11,7 @@ Fully async-native, Pydantic-based, type-safe implementation.
 __version__ = "0.2.0"
 
 # ─────────────────────────── Core Entry Points ──────────────────────────────
+from chuk_mcp_runtime.apps import AppResource, AppTool
 from chuk_mcp_runtime.common.mcp_resource_decorator import mcp_resource
 
 # ─────────────────────────── Tool Decorators ──────────────────────────────
@@ -99,6 +100,8 @@ __all__ = [
     # Decorators
     "mcp_tool",
     "mcp_resource",
+    "AppTool",
+    "AppResource",
     # Enums
     "ServerType",
     "LogLevel",

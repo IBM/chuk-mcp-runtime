@@ -39,7 +39,7 @@ async def processes(tmp_path):
     logs = []
     children = []
 
-    async def start(*, authenticated=False, port=None):
+    async def start(*, authenticated=False, port=None, fast_recovery=False):
         port = port or free_port()
         env = {
             **os.environ,
@@ -47,6 +47,7 @@ async def processes(tmp_path):
             "CHUK_TASK_TEST_PORT": str(port),
             "CHUK_TASK_TEST_HOST_NAME": host_name,
             "CHUK_TASK_TEST_EFFECT_PATH": str(effect_path),
+            "CHUK_TASK_TEST_FAST_RECOVERY": "1" if fast_recovery else "0",
             "JWT_SECRET_KEY": credentials.JWT_SECRET_KEY,
             "JWT_ALGORITHM": credentials.JWT_ALGORITHM,
             "JWT_ALLOWED_ALGORITHMS": ",".join(credentials.JWT_ALLOWED_ALGORITHMS),
@@ -86,6 +87,9 @@ async def processes(tmp_path):
                 child.kill()
                 child.wait(timeout=5)
         for log in logs:
+            # Pytest includes this captured stderr when the test fails.
+            log.seek(0)
+            print(f"\n--- {Path(log.name).name} ---\n{log.read()[-4000:]}", file=sys.stderr)
             log.close()
         state = RedisTaskStore(TasksConfig(), url, host_name, "cleanup")
         keys = [key async for key in state.redis.scan_iter(match=state.prefix + ":*")]
@@ -102,8 +106,8 @@ async def wait_effect(path, marker):
 
 async def test_two_processes_remote_cancel_and_crash_without_replay(processes):
     start, effect_path = processes
-    child_a, port_a = await start()
-    _, port_b = await start()
+    child_a, port_a = await start(fast_recovery=True)
+    _, port_b = await start(fast_recovery=True)
     async with (
         httpx.AsyncClient(base_url=f"http://127.0.0.1:{port_a}", timeout=5) as client_a,
         httpx.AsyncClient(base_url=f"http://127.0.0.1:{port_b}", timeout=5) as client_b,
@@ -132,7 +136,7 @@ async def test_two_processes_remote_cancel_and_crash_without_replay(processes):
         lost = await b.terminal(second)
         assert lost["status"] == "failed"
         assert lost["error"]["data"]["reason"] == "worker_lost"
-        _, restarted_port = await start(port=port_a)
+        _, restarted_port = await start(port=port_a, fast_recovery=True)
         assert restarted_port == port_a
         assert (await a.call("tasks/get", {"taskId": second}))["result"]["status"] == "failed"
         await asyncio.sleep(0.2)
