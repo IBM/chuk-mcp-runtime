@@ -50,6 +50,17 @@ async def artifact() -> CallToolResult:
 
 async def main():
     global runtime
+    # Fast lease expiry is only needed by the crash recovery scenario.
+    recovery_timing = (
+        {
+            "heartbeat_seconds": 0.1,
+            "reaper_seconds": 0.1,
+            "lease_seconds": 1,
+            "redis_timeout_seconds": 0.2,
+        }
+        if os.getenv("CHUK_TASK_TEST_FAST_RECOVERY") == "1"
+        else {}
+    )
     runtime = MCPServer(
         {
             "host": {"name": os.environ["CHUK_TASK_TEST_HOST_NAME"]},
@@ -70,10 +81,7 @@ async def main():
             },
             "tasks": {
                 "enabled": True,
-                "heartbeat_seconds": 0.1,
-                "reaper_seconds": 0.1,
-                "lease_seconds": 1,
-                "redis_timeout_seconds": 0.2,
+                **recovery_timing,
                 "shutdown_grace_seconds": 0,
                 "max_creations_per_second": 1000,
             },
