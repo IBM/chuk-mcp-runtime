@@ -100,6 +100,7 @@ async def create_openai_compatible_wrapper(
     meta_dict: Optional[Dict[str, Any]] = getattr(original_func, "_proxy_metadata", None)
     schema: Dict[str, Any]
     description: str
+    native_meta: dict[str, Any] | None = None
 
     if meta_dict and meta_dict.get("inputSchema"):
         schema = copy.deepcopy(meta_dict["inputSchema"])
@@ -108,6 +109,8 @@ async def create_openai_compatible_wrapper(
         m = original_func._mcp_tool  # type: ignore[attr-defined]
         schema = copy.deepcopy(getattr(m, "input_schema", {}))
         description = getattr(m, "description", "")
+        if meta_dict is None:
+            native_meta = copy.deepcopy(getattr(m, "meta", None))
     else:
         logger.warning("No schema for %s - skipping OpenAI wrapper", original_name)
         return None
@@ -135,6 +138,7 @@ async def create_openai_compatible_wrapper(
         name=alias_name,
         description=description.strip().replace("\n", " "),
         input_schema=schema,
+        _meta=native_meta,
     )
     alias_fn._mcp_tool = alias_meta  # type: ignore[attr-defined]
     alias_fn._tool_task = getattr(original_func, "_tool_task", False)  # type: ignore[attr-defined]

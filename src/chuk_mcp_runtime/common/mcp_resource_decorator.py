@@ -18,10 +18,13 @@ Example:
 from __future__ import annotations
 
 import inspect
-from typing import Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
+from mcp.server.apps import APP_MIME_TYPE
 from mcp.types import Resource
 from pydantic import AnyUrl, TypeAdapter
+
+from chuk_mcp_runtime.apps import AppResource, _registration_meta, _require_ui_uri
 
 # Global registry for resources
 RESOURCES_REGISTRY: Dict[str, Callable] = {}
@@ -32,6 +35,9 @@ def mcp_resource(
     name: str,
     description: Optional[str] = None,
     mime_type: Optional[str] = None,
+    *,
+    app: AppResource | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> Callable:
     """
     Decorator to mark a function as an MCP resource provider.
@@ -41,6 +47,8 @@ def mcp_resource(
         name: Human-readable name for the resource
         description: Optional description of the resource
         mime_type: Optional MIME type (default: text/plain)
+        app: Optional rendering options; sets the MCP App MIME type
+        meta: Optional JSON metadata sent when listing or reading the resource
 
     Returns:
         Decorated function with resource metadata
@@ -55,6 +63,16 @@ def mcp_resource(
         async def get_db_config() -> str:
             return json.dumps({"host": "localhost", "port": 5432})
     """
+
+    if app is not None:
+        if not isinstance(app, AppResource):
+            raise TypeError("mcp_resource app must be an AppResource")
+        if mime_type is not None and mime_type != APP_MIME_TYPE:
+            raise ValueError(f"App resources must use MIME type {APP_MIME_TYPE!r}")
+        mime_type = APP_MIME_TYPE
+    if mime_type == APP_MIME_TYPE:
+        _require_ui_uri(uri)
+    resource_meta = _registration_meta(meta, app)
 
     def decorator(func: Callable) -> Callable:
         # Validate function signature
@@ -82,6 +100,7 @@ def mcp_resource(
             name=name,
             description=description or "",
             mime_type=mime_type or "text/plain",
+            _meta=resource_meta,
         )
 
         # Attach metadata to function

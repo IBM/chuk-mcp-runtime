@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Chart</title>
+  <style>
+    body { margin: 0; font: 1rem system-ui, sans-serif; }
+    main { padding: 1rem; }
+    meter { width: min(70%, 24rem); }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Chart</h1>
+    <p id="status" role="status">Waiting for chart values…</p>
+    <ol id="chart" aria-label="Chart values"></ol>
+  </main>
+  <script>
+    const statusText = document.querySelector("#status");
+    const chart = document.querySelector("#chart");
+    const initId = "chart-init";
+    let hostOrigin;
+
+    // The sandbox origin is unknown until the parent responds to initialization.
+    function send(message) {
+      const target = hostOrigin && hostOrigin !== "null" ? hostOrigin : "*";
+      window.parent.postMessage({ jsonrpc: "2.0", ...message }, target);
+    }
+
+    function render(values) {
+      chart.replaceChildren();
+      statusText.textContent = values.length ? `${values.length} chart values` : "No values to plot.";
+      const min = values.reduce((bound, value) => Math.min(bound, value), 0);
+      const max = values.reduce((bound, value) => Math.max(bound, value), 1);
+      for (const value of values) {
+        const row = document.createElement("li");
+        const label = document.createElement("label");
+        const meter = document.createElement("meter");
+        Object.assign(meter, { min, max, value });
+        label.append(`${value} `, meter);
+        row.append(label);
+        chart.append(row);
+      }
+    }
+
+    window.addEventListener("message", ({ source, origin, data }) => {
+      if (source !== window.parent || data?.jsonrpc !== "2.0") return;
+      if (hostOrigin === undefined) {
+        if (data.id !== initId) return;
+        if (!data.result?.protocolVersion) {
+          statusText.textContent = "Could not connect to the MCP Apps host.";
+          return;
+        }
+        hostOrigin = origin;
+        send({ method: "ui/notifications/initialized" });
+        new ResizeObserver(([entry]) => {
+          const { inlineSize, blockSize } = entry.borderBoxSize[0];
+          send({
+            method: "ui/notifications/size-changed",
+            params: { width: Math.ceil(inlineSize), height: Math.ceil(blockSize) }
+          });
+        }).observe(document.querySelector("main"));
+      } else if (origin === hostOrigin) {
+        if (data.method === "ui/notifications/tool-result") {
+          const values = data.params?.structuredContent?.values;
+          if (Array.isArray(values) && values.every(Number.isFinite)) render(values);
+          else statusText.textContent = "No numeric chart values were returned.";
+        } else if (data.method === "ui/notifications/tool-cancelled") {
+          statusText.textContent = "Chart generation cancelled.";
+        } else if (data.id != null && ["ping", "ui/resource-teardown"].includes(data.method)) {
+          send({ id: data.id, result: {} });
+        }
+      }
+    });
+
+    send({
+      id: initId,
+      method: "ui/initialize",
+      params: {
+        protocolVersion: "2026-01-26",
+        appInfo: { name: "Chart", version: "1.0.0" },
+        appCapabilities: {}
+      }
+    });
+  </script>
+</body>
+</html>

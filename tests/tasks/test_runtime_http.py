@@ -21,6 +21,8 @@ from mcp.types import CallToolResult, TextContent
 from mcp_types.jsonrpc import HEADER_MISMATCH
 
 import chuk_mcp_runtime.server.server as server_module
+from chuk_mcp_runtime import AppResource, AppTool, mcp_resource
+from chuk_mcp_runtime.common import mcp_resource_decorator
 from chuk_mcp_runtime.common import verify_credentials as credentials
 from chuk_mcp_runtime.common.mcp_tool_decorator import TOOLS_REGISTRY, mcp_tool
 from chuk_mcp_runtime.server.request_context import get_request_headers, send_progress
@@ -93,7 +95,7 @@ class RPC:
             "Mcp-Method": method,
             "Accept": "application/json, text/event-stream",
         }
-        name = params.get("name") or params.get("taskId")
+        name = params.get("name") or params.get("taskId") or params.get("uri")
         if name:
             headers["Mcp-Name"] = route if route is not None else name
         if principal is not None:
@@ -250,6 +252,58 @@ async def test_native_wire_task_result_and_schema(rpc_factory):
         assert result["statusMessage"] == "finished"
         for name, data in [("CreateTaskResult", handle), ("GetTaskResult", result)]:
             jsonschema.validate(data, {"$ref": f"#/$defs/{name}", "$defs": schema["$defs"]})
+
+
+async def test_app_tool_preserves_metadata_and_result_with_tasks(rpc_factory, monkeypatch):
+    uri = "ui://tasks/preview.html"
+    html = "<!doctype html><html lang='en'><title>Task preview</title><p>Ready</p></html>"
+    app_extension = "io.modelcontextprotocol/ui"
+    monkeypatch.setattr(mcp_resource_decorator, "RESOURCES_REGISTRY", {})
+
+    @mcp_resource(uri, "Task preview", app=AppResource(prefers_border=False))
+    def preview() -> str:
+        return html
+
+    @mcp_tool(task=True, app=AppTool(resource_uri=uri))
+    async def preview_task() -> CallToolResult:
+        return CallToolResult(
+            content=[TextContent(type="text", text="Ready")],
+            structured_content={"ready": True},
+            _meta={"example": "preview"},
+        )
+
+    principal = {"iss": "issuer", "sub": "app-viewer"}
+    async with rpc_factory(copy_registry=True, authenticated=True) as rpc:
+        denied = await rpc.call("resources/read", {"uri": uri})
+        assert denied == {"error": "Not authenticated"}
+        denied = await rpc.call("tools/call", {"name": "preview_task"})
+        assert denied == {"error": "Not authenticated"}
+
+        discover = await rpc.call("server/discover", principal=principal)
+        assert {TASKS_EXTENSION, app_extension} <= discover["result"]["capabilities"][
+            "extensions"
+        ].keys()
+        listing = await rpc.call("tools/list", principal=principal)
+        tool = next(tool for tool in listing["result"]["tools"] if tool["name"] == "preview_task")
+        assert tool["_meta"]["ui"]["resourceUri"] == uri
+        page = (await rpc.call("resources/read", {"uri": uri}, principal=principal))["result"][
+            "contents"
+        ][0]
+        assert page["mimeType"] == "text/html;profile=mcp-app"
+        assert page["_meta"]["ui"] == {"prefersBorder": False}
+        assert page["text"] == html
+
+        created = await rpc.call("tools/call", {"name": "preview_task"}, principal=principal)
+        assert created["result"]["resultType"] == "task"
+        completed = await rpc.terminal(created["result"]["taskId"], principal=principal)
+        inline = await rpc.call(
+            "tools/call", {"name": "preview_task"}, capable=False, principal=principal
+        )
+        for result in (completed["result"], inline["result"]):
+            assert result["resultType"] == "complete"
+            assert result["content"][0]["text"] == "Ready"
+            assert result["structuredContent"] == {"ready": True}
+            assert result["_meta"]["example"] == "preview"
 
 
 async def test_no_capability_and_unmarked_tools_remain_inline(rpc_factory):

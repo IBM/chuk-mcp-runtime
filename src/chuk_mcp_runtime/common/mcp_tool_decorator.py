@@ -25,6 +25,8 @@ from typing import (
     get_type_hints,
 )
 
+from chuk_mcp_runtime.apps import AppTool, _tool_registration_meta
+
 T = TypeVar("T")
 
 # Try to import Pydantic
@@ -44,10 +46,17 @@ try:
 except ImportError:
 
     class Tool:
-        def __init__(self, name: str, description: str, input_schema: Dict[str, Any]):
+        def __init__(
+            self,
+            name: str,
+            description: str,
+            input_schema: Dict[str, Any],
+            _meta: dict[str, Any] | None = None,
+        ):
             self.name = name
             self.description = description
             self.input_schema = input_schema
+            self.meta = _meta
 
 
 # Global registry of tool functions (always async)
@@ -215,6 +224,8 @@ def mcp_tool(
     timeout: Optional[Union[int, float]] = None,
     *,
     task: bool = False,
+    app: AppTool | None = None,
+    meta: dict[str, Any] | None = None,
 ):
     """
     Register an **async** tool (coroutine *or* async-generator).
@@ -225,7 +236,13 @@ def mcp_tool(
     description   fallback to function docstring
     timeout       per-tool timeout (seconds)
     task          allow background execution for clients declaring MCP Tasks support
+    app           optional App resource link or visibility
+    meta          optional JSON metadata sent in tools/list
     """
+
+    if app is not None and not isinstance(app, AppTool):
+        raise TypeError("mcp_tool app must be an AppTool")
+    tool_meta = _tool_registration_meta(meta, app)
 
     def decorator(original_func: Callable[..., Any]):
         # 1) ensure async coroutine OR async-generator
@@ -257,6 +274,7 @@ def mcp_tool(
         wrapper._needs_init = True
         wrapper._init_name = tool_name
         wrapper._init_desc = tool_desc
+        wrapper._init_meta = tool_meta
         wrapper._orig_func = original_func
         wrapper._tool_timeout = timeout
         wrapper._tool_task = task
@@ -286,6 +304,7 @@ async def _initialize_tool(tool_name: str, placeholder: Callable[..., Any]):
             name=placeholder._init_name,
             description=placeholder._init_desc,
             input_schema=schema,
+            _meta=placeholder._init_meta,
         )
 
         # Create final wrapper based on original function type
