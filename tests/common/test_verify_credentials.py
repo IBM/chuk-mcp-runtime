@@ -174,3 +174,51 @@ async def test_validate_token_with_custom_secret():
         original_token = jwt.encode(payload, original_secret, algorithm=JWT_ALGORITHM)
         with pytest.raises(HTTPException):
             await custom_validate_token(original_token)
+
+
+# ---------------------------------------------------------------------------
+# Fail-closed behaviour: a signing secret must be configured
+# ---------------------------------------------------------------------------
+@pytest.mark.asyncio
+async def test_token_signed_with_placeholder_key_rejected():
+    forged = jwt.encode({"sub": "someone"}, "my-test-key", algorithm="HS256")
+    with pytest.raises(HTTPException) as exc:
+        await validate_token(forged)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_validate_token_fails_closed_when_secret_unset(monkeypatch):
+    import chuk_mcp_runtime.common.verify_credentials as vc
+
+    monkeypatch.setattr(vc, "JWT_SECRET_KEY", None)
+    token = jwt.encode({"sub": "x"}, "anything", algorithm="HS256")
+    with pytest.raises(HTTPException) as exc:
+        await vc.validate_token(token)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.parametrize("bad", [None, "", "my-test-key", "short-secret"])
+def test_check_jwt_secret_rejects_unusable(bad, monkeypatch):
+    import chuk_mcp_runtime.common.verify_credentials as vc
+
+    monkeypatch.setattr(vc, "JWT_SECRET_KEY", bad)
+    with pytest.raises(RuntimeError):
+        vc.check_jwt_secret()
+
+
+def test_check_jwt_secret_accepts_strong_secret():
+    import chuk_mcp_runtime.common.verify_credentials as vc
+
+    assert vc.check_jwt_secret("x" * 40) == "x" * 40
+
+
+def test_auth_middleware_refuses_to_start_without_secret(monkeypatch):
+    import chuk_mcp_runtime.common.verify_credentials as vc
+    from chuk_mcp_runtime.server.server import AuthMiddleware
+
+    monkeypatch.setattr(vc, "JWT_SECRET_KEY", None)
+    with pytest.raises(RuntimeError):
+        AuthMiddleware(app=lambda *a: None, auth="bearer")
+    # Non-bearer modes are unaffected.
+    AuthMiddleware(app=lambda *a: None, auth=None)

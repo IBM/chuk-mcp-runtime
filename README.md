@@ -2331,7 +2331,7 @@ curl -s http://127.0.0.1:3000/mcp \
 # Generate a quick dev token (HS256) with 1h expiry
 python - <<'PY'
 import jwt, time
-print(jwt.encode({"exp": int(time.time())+3600, "sub":"dev-user"}, "dev-secret", algorithm="HS256"))
+print(jwt.encode({"exp": int(time.time())+3600, "sub":"dev-user"}, "dev-secret-at-least-32-bytes-long-0123456789", algorithm="HS256"))
 PY
 ```
 
@@ -2344,7 +2344,7 @@ server:
 
 ```bash
 # Environment
-export JWT_SECRET_KEY="dev-secret"
+export JWT_SECRET_KEY="dev-secret-at-least-32-bytes-long-0123456789"
 ```
 
 Then include the token in requests:
@@ -2575,7 +2575,7 @@ export DEPLOYMENT_ID=us-east-1  # unique per deployment
 
 | Variable | Purpose | Example | When to Use |
 |----------|---------|---------|-------------|
-| `JWT_SECRET_KEY` | JWT signing secret | `your-256-bit-secret` | **Required for auth** |
+| `JWT_SECRET_KEY` | JWT signing secret (at least 32 bytes; no default - the server will not start with `auth: bearer` unless a valid secret is set) | `your-256-bit-secret` | **Required for auth** |
 | `JWT_ALGORITHM` | Signing algorithm | `HS256`, `RS256` | Default: HS256 |
 | `JWT_ALLOWED_ALGORITHMS` | Accepted algorithms | `HS256,RS256` | Multi-algorithm support |
 | `JWT_LEEWAY` | Clock drift tolerance (seconds) | `5` | Distributed systems |
@@ -2586,7 +2586,7 @@ export DEPLOYMENT_ID=us-east-1  # unique per deployment
 export JWT_SECRET_KEY=$(cat /run/secrets/jwt_key)
 
 # Development: simple secret
-export JWT_SECRET_KEY="dev-secret-do-not-use-in-prod"
+export JWT_SECRET_KEY="dev-secret-do-not-use-in-prod-0123456789"
 ```
 
 ### Advanced: Distributed Deployments
@@ -2652,7 +2652,7 @@ export ARTIFACT_SESSION_PROVIDER=redis
 export SESSION_REDIS_URL=redis://localhost:6379/0
 
 # JWT authentication
-export JWT_SECRET_KEY=your-secret-key-here
+export JWT_SECRET_KEY=your-secret-key-here-at-least-32-bytes
 
 # Run the server
 chuk-mcp-server --config config.yaml
@@ -2920,7 +2920,7 @@ services:
     image: python:3.11-slim
     command: ["bash","-lc","pip install chuk-mcp-runtime tzdata && chuk-mcp-server --config /app/config.yaml"]
     environment:
-      JWT_SECRET_KEY: dev-secret
+      JWT_SECRET_KEY: dev-secret-at-least-32-bytes-long-0123456789
       CHUK_MCP_LOG_LEVEL: INFO
     ports:
       - "3000:3000"
