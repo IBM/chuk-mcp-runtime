@@ -4,9 +4,13 @@ Enhanced conftest.py with properly working mocks for all components.
 """
 
 # Mock imports need to happen before ANY imports
+import os
 import sys
 from contextvars import ContextVar
 from unittest.mock import MagicMock
+
+# Bearer auth has no default secret; give tests a strong one before imports.
+os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-for-unit-tests-0123456789")
 
 # Create mocks for all the modules we need before they get imported
 mock_modules = {
